@@ -7,7 +7,7 @@ class ChiSquareTest(StegPlugin):
     media_type = "image"
 
     def analyze(self, path):
-        img = Image.open(path).convert("L")  # grayscale
+        img = Image.open(path).convert("L")  
         pixels = np.array(img).flatten()
 
         observed = np.zeros(256)
@@ -22,6 +22,5 @@ class ChiSquareTest(StegPlugin):
                 chi += ((observed[i + 1] - expected) ** 2) / expected
 
         return {
-            "suspicious": chi < 3000  # heuristic threshold
-        }
+            "suspicious": chi < 3000          }
 
