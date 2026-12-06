@@ -1,4 +1,6 @@
 import numpy as np
+import os
+from pathlib import Path
 from PIL import Image
 import argparse
 import sys
@@ -7,6 +9,7 @@ import steganalysis.plugins.image
 
 parser=argparse.ArgumentParser()
 parser.add_argument("file", help="image file to handle")
+parser.add_argument("--output", "-o",help="path where the output file  will be saved")
 parser.add_argument("--extract","-e", action="store_true", help="choose to extract")
 parser.add_argument("--embed", "-E", action="store_true", help="to embed data into the file")
 parser.add_argument("--analyze", "-a", action="store_true", help="to analyze the file")
@@ -17,11 +20,28 @@ group.add_argument("-q", "--quiet", action="store_true")
 
 args=parser.parse_args()
 
+if (args.extract or args.embed) and not args.output:
+    parser.error("--output is required for embed and extract")
+
+if args.analyze and args.output:
+    parser.error("--output cannot be used with analyze")
+
 path=str(args.file)
 img=Image.open(args.file)
 pixel_array=np.asarray(img)
 new_pixel_array=pixel_array.copy()
 shape=pixel_array.shape
+
+def prepare_output_path(output):
+    output_path = Path(output).expanduser()
+
+    if output_path.exists() and output_path.is_dir():
+        raise IsADirectoryError(
+            f"Output path is a directory, not a file: {output_path}")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    return output_path
 
 if(args.extract):
     if args.verbose:
@@ -49,19 +69,20 @@ if(args.extract):
         data=data+char
         if (pixarr[0]%2==1):
             break
-    print("Choices for outputting data:\n1. Output to stdout\n2. Output to a file")
-    output_type=int(input("Enter the type of output for data: "))
-    if output_type==1:
-        print(f"The extracted hidden data is:\n {data}")
-    elif output_type==2:
-        output_path=input("Enter the path of the output data file:")
-        with open(output_path, "w") as file:
+    try:
+        output_path = prepare_output_path(args.output)
+
+        with open(output_path, "w", encoding="utf-8") as file:
             file.write(data)
-        print("Hidden data is successfully written into the given output file")
-    else:
-        print("Invalid choice is selected")
-        if args.verbose:
-            print("Aborting...")
+
+        print(f"Extracted data successfully saved to: {output_path}")
+
+    except PermissionError:
+        print(f"Error: Permission denied while saving to '{args.output}'.")
+        sys.exit(1)
+
+    except (OSError, ValueError) as e:
+        print(f"Error: Unable to save extracted data: {e}")
         sys.exit(1)
 
 elif(args.embed):
@@ -118,22 +139,22 @@ elif(args.embed):
     output_image=Image.fromarray(new_pixel_array)
     if args.verbose:
         print("Data embedded successfully into the image")
-    print("Choices:\n 1. Show output image\n 2. Save output image\n")
-    choice=int(input("Enter your choice: "))
-    if choice==1:
-        if args.verbose:
-            print("Processing...")
-        output_image.show()
-    elif choice==2:
-        new_name=input("Enter the name of the new image file(.png): ")
+    try:
+        output_path = prepare_output_path(args.output)
+    
         if args.verbose:
             print("Saving...")
-        new_path=f"/home/yuvaganesh/Pictures/embedded_images/"+new_name
-        output_image.save(new_path)
-    else:
-        print("Invalid choice")
-        if args.verbose:
-            print("Aborting")
+
+        output_image.save(output_path)
+
+        print(f"Embedded image successfully saved to: {output_path}")
+
+    except PermissionError:
+        print(f"Error: Permission denied while saving to '{args.output}'.")
+        sys.exit(1)
+
+    except (OSError, ValueError) as e:
+        print(f"Error: Unable to save embedded image: {e}")
         sys.exit(1)
 
 elif(args.analyze):
