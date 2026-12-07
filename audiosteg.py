@@ -2,7 +2,8 @@ import wave
 import numpy as np
 import argparse
 import sys 
-import os
+import tempfile
+from pathlib import Path
 import subprocess
 from steganalysis.core.loader import load_plugins
 import steganalysis.plugins.audio
@@ -12,12 +13,13 @@ def convert_to_wav(input_file, output_wav):
     cmd = [
             "ffmpeg",
             "-y",
-            "-i", input_file ,
+            "-i", str(input_file) ,
             "-acodec", "pcm_s16le",
             "-ar", "44100",
-            output_wav
+            str(output_wav)
         ]
-    subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+    subprocess.run(cmd,stdout=subprocess.DEVNULL,
+                   stderr=subprocess.PIPE, check=True)
     
 parser=argparse.ArgumentParser()
 
@@ -25,19 +27,94 @@ parser.add_argument("file", help="image file to handle")
 parser.add_argument("--extract","-e", action="store_true", help="choose to extract hidden data")
 parser.add_argument("--embed", "-E", action="store_true", help="to embed data into the file")
 parser.add_argument("--analyze", "-a", action="store_true", help="to analyze the file")
+parser.add_argument("--output", "-o", help="path where the output file should be saved")
 group=parser.add_mutually_exclusive_group()
 group.add_argument("-v", "--verbose", action="store_true")
 group.add_argument("-q", "--quiet", action="store_true")
 
 args=parser.parse_args()
-audiofile="/home/yuvaganesh/Music/sample123.wav"
-convert_to_wav(args.file, audiofile) 
-audio=wave.open(audiofile)
-params=audio.getparams()
-frames=audio.readframes(-1)
-sample_width=audio.getsampwidth()
-audio.close()
-#os.system(f"rm {audiofile}")
+
+if (args.embed or args.extract) and not args.output:
+    parser.error("--output is required for embed and extract operations")
+
+if args.analyze and args.output:
+    parser.error("--output cannot be used with analyze")
+
+temp_dir = tempfile.TemporaryDirectory(prefix="stegoscope_")
+audiofile = Path(temp_dir.name) / "converted.wav"
+
+try:
+    convert_to_wav(args.file, audiofile)
+
+except FileNotFoundError:
+    print("ERROR: FFmpeg executable was not found.")
+    sys.exit(1)
+
+except subprocess.CalledProcessError:
+    print("ERROR: FFmpeg failed to convert the input audio file.")
+    sys.exit(1)
+
+try:
+    audio = wave.open(str(audiofile), "rb")
+    params = audio.getparams()
+    frames = audio.readframes(-1)
+    sample_width = audio.getsampwidth()
+    audio.close()
+
+except (OSError, wave.Error) as e:
+    print(f"ERROR: Unable to read the converted audio file: {e}")
+    sys.exit(1)
+
+
+def prepare_output_path(output, expected_suffix, default_filename):
+    output_path = Path(output).expanduser()
+    if output_path.suffix.lower() != expected_suffix:
+        print(
+            f"WARNING: Invalid output extension '{output_path.suffix}'. "
+            f"Expected '{expected_suffix}'."
+        )
+        print("Saving the file to the default output directory instead.")
+
+        default_dir = Path("outputs")
+        default_dir.mkdir(parents=True, exist_ok=True)
+
+        stem = Path(default_filename).stem
+        counter = 0
+
+        while True:
+
+            if counter == 0:
+                candidate = default_dir/f"{stem}{expected_suffix}"
+            else:
+                candidate = default_dir/f"{stem}_{counter}{expected_suffix}"
+
+            try:
+                with candidate.open("x"):
+                    pass
+
+                output_path = candidate
+                break
+
+            except FileExistsError:
+                counter += 1
+
+        print(f"Fallback output location: {output_path}")
+        return output_path, True
+
+    if output_path.exists() and output_path.is_dir():
+        raise IsADirectoryError(f"Output path is a directory, not a file: {output_path}")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    return output_path, False
+
+
+def cleanup_failed_fallback(output_path, used_fallback):
+    if used_fallback and output_path is not None:
+        try:
+            output_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 if sample_width==1:
     samples=np.frombuffer(frames, dtype=np.uint8)
@@ -79,19 +156,27 @@ if(args.extract):
         int_str=int(string, 2)
         char_list.append(chr(int_str))
     data=''.join(char_list)
-    print("Choices for outputting data:\n1. Output to stdout\n2. Output to a file")
-    output_type=int(input("Enter the type of output for data: "))
-    if output_type==1:
-        print(f"The extracted hidden data is:\n {data}")
-    elif output_type==2:
-        output_path=input("Enter the path of the output data file:")
-        with open(output_path, "w") as file:
+
+    output_path = None
+    used_fallback = False
+
+    try:
+        output_path, used_fallback = prepare_output_path(args.output,".txt",
+            f"{Path(args.file).stem}_extracted.txt")
+
+        with open(output_path, "w", encoding="utf-8") as file:
             file.write(data)
-        print("Hidden data is successfully written into the output file")
-    else:
-        print("Invalid choice is selected")
-        if args.verbose:
-            print("Aborting...")
+
+        print(f"Extracted data successfully saved to: {output_path}")
+
+    except PermissionError:
+        print(f"ERROR: Permission denied while saving to '{args.output}'.")
+        cleanup_failed_fallback(output_path, used_fallback)
+        sys.exit(1)
+
+    except (OSError, ValueError) as e:
+        print(f"ERROR: Unable to save extracted data: {e}")
+        cleanup_failed_fallback(output_path, used_fallback)
         sys.exit(1)
 
 elif(args.embed):
@@ -135,22 +220,45 @@ elif(args.embed):
         k+=1
     new_frames=new_samples.tobytes()
     print("Successfully embedded data")
-    output_file_name=input("Enter the name of the output audio file(.wav): ")
-    output_path="/home/yuvaganesh/Music/embedded_audio/"+output_file_name
-    if args.verbose:
-        print("Saving...")
-    with wave.open(output_path,"wb") as out:
-        out.setparams(params)
-        out.writeframes(new_frames)
-    if args.verbose:
-        print("New audio file has been successfully saved")
+
+    output_path = None
+    used_fallback = False
+
+    try:
+        output_path, used_fallback = prepare_output_path(args.output,".wav",
+            f"{Path(args.file).stem}_embedded.wav")
+
+        if args.verbose:
+            print("Saving...")
+
+        with wave.open(str(output_path), "wb") as out:
+            out.setparams(params)
+            out.writeframes(new_frames)
+
+        print(f"Embedded audio successfully saved to: {output_path}")
+
+    except PermissionError:
+        print(f"ERROR: Permission denied while saving to '{args.output}'.")
+        cleanup_failed_fallback(output_path, used_fallback)
+        sys.exit(1)
+
+    except (OSError, wave.Error, ValueError) as e:
+        print(f"ERROR: Unable to save embedded audio: {e}")
+        cleanup_failed_fallback(output_path, used_fallback)
+        sys.exit(1)
 
 elif(args.analyze):
     print("Analysis selected")
     plugins=[]
     plugins=load_plugins(steganalysis.plugins.audio)
-    for plugin in plugins:
-        result=plugin.analyze(audiofile)
-        print(plugin.name, "->", result)
 
-os.system(f"rm {audiofile}")
+    for plugin in plugins:
+        print(f"\nRunning plugin: {plugin.name}")
+
+        try:
+            result = plugin.analyze(str(audiofile))
+            print(plugin.name, "->", result)
+
+        except Exception as e:
+            print(f"ERROR in plugin {plugin.name}: {type(e).__name__}: {e}")
+            raise
