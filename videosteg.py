@@ -5,6 +5,8 @@ import sys
 import subprocess
 import os
 import re
+import tempfile
+from pathlib import Path
 from steganalysis.core.loader import load_plugins
 import steganalysis.plugins.video
 
@@ -13,11 +15,67 @@ parser.add_argument("file", help="image file to handle")
 parser.add_argument("--extract","-e", action="store_true", help="choose to extract")
 parser.add_argument("--embed", "-E", action="store_true", help="to embed data into the file")
 parser.add_argument("--analyze", "-a", action="store_true", help="to analyze the file")
+parser.add_argument("--output", "-o",help="path where the output file should be saved")
 group=parser.add_mutually_exclusive_group()
 group.add_argument("-v", "--verbose", action="store_true")
 group.add_argument("-q", "--quiet", action="store_true")
 
 args=parser.parse_args()
+
+if (args.embed or args.extract) and not args.output:
+    parser.error("--output is required for embed and extract operations")
+
+if args.analyze and args.output:
+    parser.error("--output cannot be used with analyze")
+
+def prepare_output_path(output, expected_suffix, default_filename):
+    output_path = Path(output).expanduser()
+    if output_path.suffix.lower() != expected_suffix:
+
+        print(
+            f"WARNING: Invalid output extension '{output_path.suffix}'. "
+            f"Expected '{expected_suffix}'."
+        )
+        print("Saving the file to the default output directory instead.")
+
+        default_dir = Path("outputs")
+        default_dir.mkdir(parents=True, exist_ok=True)
+
+        stem = Path(default_filename).stem
+        counter = 0
+
+        while True:
+            if counter == 0:
+                candidate = default_dir / f"{stem}{expected_suffix}"
+            else:
+                candidate=default_dir / f"{stem}_{counter}{expected_suffix}"
+
+            try:
+                with candidate.open("x"):
+                    pass
+
+                output_path = candidate
+                break
+
+            except FileExistsError:
+                counter += 1
+
+        print(f"Fallback output location: {output_path}")
+        return output_path, True
+
+    if output_path.exists() and output_path.is_dir():
+        raise IsADirectoryError(f"Output path is a directory, not a file: {output_path}")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    return output_path, False
+
+def cleanup_failed_fallback(output_path, used_fallback):
+    if used_fallback and output_path is not None:
+        try:
+            output_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 def imgExtract(image):
     path=str(image)
@@ -90,38 +148,74 @@ def imgEmbed(image, data):
     return output_image
 
 def extract_frames(video_path, out_dir):
-    os.makedirs(out_dir, exist_ok=True)
-
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg",
-        "-i", video_path,
-        os.path.join(out_dir, "frame_%06d.png")
+        "-y",
+        "-i", str(video_path),
+        "-vsync", "0",
+        "-start_number", "1",
+        str(Path(out_dir) / "frame_%06d.png")
+    ]
+    subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,check=True)
+
+def get_keyframe_numbers(video_path):
+    cmd = [
+        "ffprobe",
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "frame=key_frame",
+        "-of", "csv=p=0",
+        str(video_path)
     ]
 
-    subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    result = subprocess.run(cmd,capture_output=True,text=True,check=True)
 
-extract_frames(args.file, "/home/yuvaganesh/StegoScope/tmpdir")
+    keyframe_numbers = []
 
-os.system(f"ffmpeg -i {args.file} -vf showinfo -f null - 2>&1 | grep ':I' >> new.txt")
-os.system("awk '{print $5}' new.txt >>num.txt")
+    for frame_number, line in enumerate(result.stdout.splitlines(), start=1):
 
-kf_numbers=[]
-with open ("/home/yuvaganesh/StegoScope/num.txt","r") as file:
-    for line in file:
-        l=line.strip()
-        n=int(l)
-        n+=1
-        kf_numbers.append(n)
-trashlist=[f"{n:06d}.png" for n in kf_numbers]
-formatted_num=tuple(trashlist)
-kf_files=[]
-p="/home/yuvaganesh/StegoScope/tmpdir"
-for roots,dirs,files in os.walk(p):
-    for filename in files:
-        if filename.endswith(formatted_num):
-            kf_files.append(filename)
-sorted_files = sorted(kf_files, key=lambda x: int(re.findall(r'\d+', x)[-1]))
-count_kf=len(sorted_files)
+        value = line.strip().split(",")[0]
+
+        if value == "1":
+            keyframe_numbers.append(frame_number)
+
+    return keyframe_numbers
+
+temp_dir = tempfile.TemporaryDirectory(prefix="stegoscope_")
+p = Path(temp_dir.name)
+
+sorted_files = []
+count_kf = 0
+
+if args.embed or args.extract:
+    try:
+        extract_frames(args.file, p)
+
+        kf_numbers = get_keyframe_numbers(args.file)
+
+        sorted_files = [
+            p / f"frame_{n:06d}.png"
+            for n in kf_numbers
+            if (p / f"frame_{n:06d}.png").exists()
+        ]
+
+        count_kf = len(sorted_files)
+
+        if count_kf == 0:
+            raise ValueError("No keyframes were found in the input video.")
+
+    except FileNotFoundError:
+        print("ERROR: FFmpeg or FFprobe executable was not found.")
+        sys.exit(1)
+
+    except subprocess.CalledProcessError:
+        print("ERROR: Failed to extract frames or detect keyframes.")
+        sys.exit(1)
+
+    except (OSError, ValueError) as e:
+        print(f"ERROR: {e}")
+        sys.exit(1)
 
 if(args.extract):
     if args.verbose:
@@ -132,21 +226,27 @@ if(args.extract):
         path=os.path.join(p,sorted_files[i])
         data+=imgExtract(path)
 
-    print("Choices for outputting data:\n1. Output to stdout\n2. Output to a file")
-    output_type=int(input("Enter the type of output for data: "))
-    if output_type==1:
-        print(f"The extracted hidden data is:\n {data}")
-    elif output_type==2:
-        output_path=input("Enter the path of the output data file:")
-        with open(output_path, "w") as file:
+    output_path = None
+    used_fallback = False
+
+    try:
+        output_path, used_fallback = prepare_output_path(args.output,".txt",
+            f"{Path(args.file).stem}_extracted.txt")
+
+        with open(output_path, "w", encoding="utf-8") as file:
             file.write(data)
-        print("Hidden data is successfully written into the output file")
-    else:
-        print("Invalid choice is selected")
-        if args.verbose:
-            print("Aborting...")
+
+        print(f"Extracted data successfully saved to: {output_path}")
+
+    except PermissionError:
+        print(f"ERROR: Permission denied while saving to '{args.output}'.")
+        cleanup_failed_fallback(output_path, used_fallback)
         sys.exit(1)
 
+    except (OSError, ValueError) as e:
+        print(f"ERROR: Unable to save extracted data: {e}")
+        cleanup_failed_fallback(output_path, used_fallback)
+        sys.exit(1)
 
 elif(args.embed):
     if args.verbose:
@@ -164,36 +264,73 @@ elif(args.embed):
         if args.verbose:
             print("Aborting...")
         sys.exit(1)
-    chunk_no=len(data)//(count_kf-1)
-    last_chunk=0
-    if((len(data))%(count_kf-1)!=0):
-        last_chunk=(len(data))%(count_kf-1)
-    data_chunks=[]
-    for i in range(0,count_kf-1):
-        data_chunks.append(data[i*chunk_no:(i+1)*chunk_no])
-    data_chunks.append(data[-last_chunk:])
-    
-    for i in range(0,count_kf):
-        path=os.path.join(p,sorted_files[i])
-        new_image=imgEmbed(path,data_chunks[i])
+
+    if count_kf<2:
+        print("Error: At least two keyframes are requires for embedding.")
+        sys.exit(1)
+
+    chunk_no = len(data) // (count_kf - 1)
+
+    data_chunks = []
+
+    for i in range(count_kf - 1):
+        data_chunks.append(data[i * chunk_no:(i + 1) * chunk_no])
+
+    data_chunks.append(data[(count_kf - 1) * chunk_no:])
+
+    for i in range(count_kf):
+        path = sorted_files[i]
+        new_image = imgEmbed(path, data_chunks[i])
         new_image.save(path)
+
     if args.verbose:
         print("Data embedded successfully into the video")
-    output_file=str(input("Enter the name of the output file(.mp4)"))
-    output_path="/home/yuvaganesh/Videos/embedded_videos/"+output_file
-    cmd = [
-    "ffmpeg",
-    "-y",
-    "-framerate", "30",
-    "-i", f"{p}/frame_%06d.png",
-    "-start_number", "1",
-    "-c:v", "libx264",
-    "-crf", "0",
-    "-pix_fmt", "yuv444p",
-    output_path
-    ]
+    
+    output_path = None
+    used_fallback = False
 
-    subprocess.run(cmd)
+    try:
+        output_path, used_fallback = prepare_output_path(args.output,".mp4",
+            f"{Path(args.file).stem}_embedded.mp4")
+
+        if args.verbose:
+            print("Saving embedded video...")
+
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-framerate", "30",
+            "-i", str(p / "frame_%06d.png"),
+            "-start_number", "1",
+            "-c:v", "libx264",
+            "-crf", "0",
+            "-pix_fmt", "yuv444p",
+            str(output_path)
+        ]
+
+        subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,check=True)
+
+        print(f"Embedded video successfully saved to: {output_path}")
+
+    except FileNotFoundError:
+        print("ERROR: FFmpeg executable was not found.")
+        cleanup_failed_fallback(output_path, used_fallback)
+        sys.exit(1)
+
+    except PermissionError:
+        print(f"ERROR: Permission denied while saving to '{args.output}'.")
+        cleanup_failed_fallback(output_path, used_fallback)
+        sys.exit(1)
+
+    except subprocess.CalledProcessError as e:
+        print(f"ERROR: FFmpeg failed to generate the video. Exit code: {e.returncode}")
+        cleanup_failed_fallback(output_path, used_fallback)
+        sys.exit(1)
+
+    except (OSError, ValueError) as e:
+        print(f"ERROR: Unable to save embedded video: {e}")
+        cleanup_failed_fallback(output_path, used_fallback)
+        sys.exit(1)
 
 elif(args.analyze):
     print("Analysis selected")
@@ -203,6 +340,3 @@ elif(args.analyze):
         result=plugin.analyze(args.file)
         print(plugin.name, "->", result)
 
-os.system("rm -r /home/yuvaganesh/StegoScope/tmpdir")
-os.system("rm /home/yuvaganesh/StegoScope/num.txt")
-os.system("rm /home/yuvaganesh/StegoScope/new.txt")
