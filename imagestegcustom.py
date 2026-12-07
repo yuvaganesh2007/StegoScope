@@ -32,16 +32,53 @@ pixel_array=np.asarray(img)
 new_pixel_array=pixel_array.copy()
 shape=pixel_array.shape
 
-def prepare_output_path(output):
+
+def prepare_output_path(output, expected_suffix, default_filename):
     output_path = Path(output).expanduser()
+
+    if output_path.suffix.lower() != expected_suffix:
+        print(
+            f"WARNING: Invalid output extension '{output_path.suffix}'. "
+            f"Expected '{expected_suffix}'."
+        )
+
+        print("Saving the file to the default output directory instead.")
+
+        default_dir = Path("outputs")
+        default_dir.mkdir(parents=True, exist_ok=True)
+
+        stem = Path(default_filename).stem
+        suffix = expected_suffix
+        counter = 0
+
+        while True:
+            if counter == 0:
+                candidate = default_dir / f"{stem}{suffix}"
+            else:
+                candidate = default_dir / f"{stem}_{counter}{suffix}"
+
+            try:
+                with candidate.open("x"):
+                    pass
+
+                output_path = candidate
+                break
+
+            except FileExistsError:
+                counter += 1
+
+        print(f"Fallback output location: {output_path}")
+
+        return output_path, True
 
     if output_path.exists() and output_path.is_dir():
         raise IsADirectoryError(
-            f"Output path is a directory, not a file: {output_path}")
+            f"Output path is a directory, not a file: {output_path}"
+        )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    return output_path
+    return output_path, False
 
 if(args.extract):
     if args.verbose:
@@ -69,8 +106,13 @@ if(args.extract):
         data=data+char
         if (pixarr[0]%2==1):
             break
+    
+    output_path = None
+    used_fallback = False
+
     try:
-        output_path = prepare_output_path(args.output)
+        output_path, used_fallback = prepare_output_path(args.output,".txt",
+            f"{Path(args.file).stem}_extracted(c).txt")
 
         with open(output_path, "w", encoding="utf-8") as file:
             file.write(data)
@@ -78,11 +120,17 @@ if(args.extract):
         print(f"Extracted data successfully saved to: {output_path}")
 
     except PermissionError:
-        print(f"Error: Permission denied while saving to '{args.output}'.")
+        print(f"ERROR: Permission denied while saving to '{args.output}'.")
+
+        if used_fallback and output_path is not None:
+            output_path.unlink(missing_ok=True)
         sys.exit(1)
 
     except (OSError, ValueError) as e:
-        print(f"Error: Unable to save extracted data: {e}")
+        print(f"ERROR: Unable to save extracted data: {e}")
+
+        if used_fallback and output_path is not None:
+            output_path.unlink(missing_ok=True)
         sys.exit(1)
 
 elif(args.embed):
@@ -139,9 +187,14 @@ elif(args.embed):
     output_image=Image.fromarray(new_pixel_array)
     if args.verbose:
         print("Data embedded successfully into the image")
-    try:
-        output_path = prepare_output_path(args.output)
     
+    output_path = None
+    used_fallback = False
+
+    try:
+        output_path, used_fallback = prepare_output_path(args.output,".png",
+            f"{Path(args.file).stem}_embedded(c).png")
+
         if args.verbose:
             print("Saving...")
 
@@ -150,11 +203,17 @@ elif(args.embed):
         print(f"Embedded image successfully saved to: {output_path}")
 
     except PermissionError:
-        print(f"Error: Permission denied while saving to '{args.output}'.")
+        print(f"ERROR: Permission denied while saving to '{args.output}'.")
+
+        if used_fallback and output_path is not None:
+            output_path.unlink(missing_ok=True)
         sys.exit(1)
 
     except (OSError, ValueError) as e:
-        print(f"Error: Unable to save embedded image: {e}")
+        print(f"ERROR: Unable to save embedded image: {e}")
+
+        if used_fallback and output_path is not None:
+            output_path.unlink(missing_ok=True)
         sys.exit(1)
 
 elif(args.analyze):
