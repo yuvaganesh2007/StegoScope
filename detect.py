@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 
-import os
 import sys
 import argparse as ap
 import subprocess
-from steganalysis.core.loader import load_plugins
-import steganalysis.plugins.image
-import steganalysis.plugins.audio
-import steganalysis.plugins.video
+from pathlib import Path
 
 parser=ap.ArgumentParser()
 parser.add_argument("path", help="Path of the file to work on")
 parser.add_argument("choice", choices=["extract","embed","analyze"], help="Choice to work on file")
+parser.add_argument("-o", "--output",help="Path where the output file will be saved")
 parser.add_argument("-c", "--custom", action="store_true", help="Select custom embedding method only for images")
 
 group=parser.add_mutually_exclusive_group()
@@ -20,11 +17,22 @@ group.add_argument("-q", "--quiet", action="store_true")
 
 args=parser.parse_args()
 
+input_path = Path(args.path).expanduser().resolve()
+
+if not input_path.is_file():
+    parser.error(f"Input file does not exist: {input_path}")
+
+if args.choice in ("embed", "extract") and not args.output:
+    parser.error("--output/-o is required for embed and extract")
+
+if args.choice == "analyze" and args.output:
+    parser.error("--output/-o cannot be used with analyze")
+
 image_true=False
 audio_true=False
 video_true=False
 
-with open(args.path, "rb") as file:
+with input_path.open("rb") as file:
     magic_numbers=file.read(16)
     
     image_prefixes=(b"\x25\x62\x69\x74\x6D\x61\x70", b"\x38\x42\x50\x53", b"\x00\x00\x00\x0C\x6A\x50\x20\x20", b"\x47\x49\x46\x38", b"\x47\x50\x41\x54", b"\x4A\x47\x03\x0E", b"\x4D\x53\x57\x49\x4D", b"\x58\x50\x44\x53", b"\x4E\x49\x54\x46\x30", b"\x50\x41\x58", b"\x53\x43\x4D\x49", b"\x80\x2A\x5F\xD7", b"\x89\x50\x4E\x47\x0D\x0A\x1A\x0A", b"\x01\xDA\x01\x01\x00\x03", b"\x0C\xED", b"\x42\x4D", b"\x47\x58\x32", b"\x49\x20\x49", b"\x49\x49\x1A\x00\x00\x00\x48\x45", b"\x49\x49\x2A\x00", b"\x4A\x47\x04\x0E", b"\x01\xFF\x02\x04\x03\x02", b"\x23\x3F\x52\x41\x44\x49\x41\x4E", b"\x4D\x4D\x00\x2A", b"\x50\x49\x43\x54\x00\x08", b"\x76\x2F\x31\x01", b"\x4D\x4D\x00\x2B", b"\x50\x35\x0A", b"\xFF\xD8", b"\x53\x44\x50\x58", b"\x67\x69\x6d\x70\x20\x78\x63\x66", b"\x73\x72\x63\x64\x6F\x63\x69\x64", b"\xEB\x3C\x90\x2A", b"\xAB\x4B\x54\x58\x20\x31\x31\xBB\x0D\x0A\x1A\x0A", b"\xFF\xD8\xFF", b"\x97\x4A\x42\x32\x0D\x0A\x1A\x0A", b"\x00\x00\x00\x00\x14\x00\x00\x00", b"\x38\x42\x50\x53")
@@ -41,44 +49,56 @@ with open(args.path, "rb") as file:
     elif magic_numbers.startswith(video_prefixes) or (magic_numbers[4:8]==b'\x66\x74\x79\x70'):
         video_true=True
 
+
+BASE_DIR = Path(__file__).resolve().parent
+
 if image_true:
     if args.custom:
-        if args.verbose:
-            os.system(f"python3 imagestegcustom.py {args.path} --{args.choice} -v")
-        elif args.quiet:
-            os.system(f"python3 imagestegcustom.py {args.path} --{args.choice} -q")
-        else:
-            print("Enter the type of output argument(--quiet or --verbose)")
-            print("Aborting")
-            sys.exit(1)
+        script_name = "imagestegcustom.py"
+    else:
+        script_name = "imagesteg.py"
 
-    else:
-        if args.verbose:
-            os.system(f"python3 imagesteg.py {args.path} --{args.choice} -v")
-        elif args.quiet:
-            os.system(f"python3 imagesteg.py {args.path} --{args.choice} -q")
-        else:
-            print("Enter the type of output argument(--quiet or --verbose)")
-            print("Aborting")
-            sys.exit(1)
 elif audio_true:
-    if args.verbose:
-        os.system(f"python3 audiosteg.py {args.path} --{args.choice} -v")
-    elif args.quiet:
-        os.system(f"python3 audiosteg.py {args.path} --{args.choice} -q")
-    else:
-        print("Enter the type of output argument(--quiet or --verbose)")
-        print("Aborting")
-        sys.exit(1)
-elif video_true: 
-    if args.verbose:
-        os.system(f"python3 videosteg.py {args.path} --{args.choice} -v")
-    elif args.quiet:
-        os.system(f"python3 videosteg.py {args.path} --{args.choice} -q")
-    else:
-        print("Enter the type of output argument(--quiet or --verbose)")
-        print("Aborting")
-        sys.exit(1)
+    if args.custom:
+        parser.error("--custom is supported only for images")
+    script_name = "audiosteg.py"
+
+elif video_true:
+    if args.custom:
+        parser.error("--custom is supported only for images")
+    script_name = "videosteg.py"
+
 else:
     print("Invalid file type given as input")
     sys.exit(1)
+
+
+script_path = BASE_DIR / script_name
+
+if not script_path.is_file():
+    print(f"Error: Required program not found: {script_path}")
+    sys.exit(1)
+
+
+command = [sys.executable,str(script_path),str(input_path),f"--{args.choice}"]
+
+if args.output:
+    output_path = Path(args.output).expanduser().resolve()
+    command.extend(["--output", str(output_path)])
+
+if args.verbose:
+    command.append("-v")
+
+elif args.quiet:
+    command.append("-q")
+
+
+try:
+    result = subprocess.run(command, check=False)
+
+    sys.exit(result.returncode)
+
+except OSError as error:
+    print(f"Error while executing {script_name}: {error}")
+    sys.exit(1)
+
