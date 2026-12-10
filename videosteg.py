@@ -11,7 +11,7 @@ from steganalysis.core.loader import load_plugins
 import steganalysis.plugins.video
 
 parser=argparse.ArgumentParser()
-parser.add_argument("file", help="image file to handle")
+parser.add_argument("file", help="video file to handle")
 parser.add_argument("--extract","-e", action="store_true", help="choose to extract")
 parser.add_argument("--embed", "-E", action="store_true", help="to embed data into the file")
 parser.add_argument("--analyze", "-a", action="store_true", help="to analyze the file")
@@ -77,75 +77,88 @@ def cleanup_failed_fallback(output_path, used_fallback):
         except OSError:
             pass
 
+
+def get_video_fps(video_path):
+    cmd = [
+        "ffprobe",
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=avg_frame_rate",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        str(video_path)
+    ]
+
+    result = subprocess.run(cmd,capture_output=True,text=True,check=True)
+    fps = result.stdout.strip()
+    if not fps or fps == "0/0":
+        return "30"
+
+    return fps
+
+
 def imgExtract(image):
-    path=str(image)
-    img=Image.open(image).convert("RGB")
-    pixel_array=np.asarray(img)
-    new_pixel_array=pixel_array.copy()
-    shape=pixel_array.shape
-    i=0
-    j=0
-    data=""
-    while True:
-        if i>=shape[1]-2:
-            j+=1
-            i=0
-        trash_arr=np.append(pixel_array[j,i],pixel_array[j,i+1], axis=0)
-        pixarr=np.append(trash_arr, pixel_array[j,i+2], axis=0)
-        i+=3
-        bin_arr=['0','0','0','0','0','0','0','0']
-        for k in range(0,8):
-            if pixarr[k]%2==0:
-                bin_arr[k]='0'
-            else:
-                bin_arr[k]='1'
-        fin_bin_arr="".join(bin_arr)
-        int_bin=int(fin_bin_arr, 2)
-        char=chr(int_bin)
-        data=data+char
-        if (pixarr[-1]%2==1):
-            break
-        
-    return data
+    img = Image.open(image).convert("RGB")
+    pixel_array = np.asarray(img, dtype=np.uint8)
+
+    flat = pixel_array.reshape(-1)
+
+    # First 32 bits contain the payload length
+    header_bits = flat[:32] & 1
+    header_bytes = np.packbits(header_bits).tobytes()
+
+    data_length = int.from_bytes(header_bytes, byteorder="big")
+
+    capacity = (flat.size - 32) // 8
+
+    if data_length > capacity:
+        raise ValueError(f"Invalid frame payload length: {data_length}")
+
+    # Extract exactly the specified number of bytes
+    payload_bits = flat[32:32 + data_length * 8] & 1
+
+    payload = np.packbits(payload_bits).tobytes()
+
+    return payload
+
 
 def imgEmbed(image, data):
-    path=str(image)
-    img=Image.open(image).convert("RGB")
-    pixel_array=np.asarray(img)
-    new_pixel_array=pixel_array.copy()
-    shape=pixel_array.shape
-    i=0
-    j=0
-    for char in data:
-        if i>=shape[1]-2:
-            j+=1
-            i=0
-        trash_arr=np.append(pixel_array[j,i],pixel_array[j,i+1], axis=0)
-        pixarr=np.append(trash_arr, pixel_array[j,i+2], axis=0)
-        ascii_val=ord(char)
-        binary=format(ascii_val,' 08b')
-        bin_str="0"+str(binary)[1:]
-        k=0
-        for digit in bin_str:
-            if digit=='0':
-                if pixarr[k]%2==1:
-                    pixarr[k]-=1
-            else:
-                if pixarr[k]%2==0:
-                    pixarr[k]+=1
-            k+=1
-            if(pixarr[-1]%2==1):
-                pixarr[-1]-=1
-        new_pixel_array[j,i]=pixarr[0:3]
-        new_pixel_array[j,i+1]=pixarr[3:6]
-        new_pixel_array[j,i+2]=pixarr[6:9]
-        i+=3
-    if new_pixel_array[j,i-1,-1]%2==0:
-        new_pixel_array[j,i-1,-1]+=1
+    img = Image.open(image).convert("RGB")
 
-    output_image=Image.fromarray(new_pixel_array)
-    
-    return output_image
+    pixel_array = np.asarray(img, dtype=np.uint8)
+    shape = pixel_array.shape
+
+    flat = pixel_array.copy().reshape(-1)
+
+    capacity = (flat.size - 32) // 8
+
+    if len(data) > capacity:
+        raise ValueError(
+            f"Data exceeds frame capacity. "
+            f"Maximum: {capacity} bytes, "
+            f"provided: {len(data)} bytes."
+        )
+
+    # Store payload length in the first 32 bits
+    header = np.frombuffer(
+        len(data).to_bytes(4, byteorder="big"),
+        dtype=np.uint8
+    )
+
+    header_bits = np.unpackbits(header)
+
+    # Convert payload bytes into bits
+    payload_bits = np.unpackbits(np.frombuffer(data, dtype=np.uint8))
+
+    # Combine header and payload
+    all_bits = np.concatenate((header_bits, payload_bits))
+
+    # Modify only the LSBs
+    flat[:len(all_bits)] = ((flat[:len(all_bits)] & 254) | all_bits)
+
+    new_pixel_array = flat.reshape(shape)
+
+    return Image.fromarray(new_pixel_array)
+
 
 def extract_frames(video_path, out_dir):
     Path(out_dir).mkdir(parents=True, exist_ok=True)
@@ -159,29 +172,6 @@ def extract_frames(video_path, out_dir):
     ]
     subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,check=True)
 
-def get_keyframe_numbers(video_path):
-    cmd = [
-        "ffprobe",
-        "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", "frame=key_frame",
-        "-of", "csv=p=0",
-        str(video_path)
-    ]
-
-    result = subprocess.run(cmd,capture_output=True,text=True,check=True)
-
-    keyframe_numbers = []
-
-    for frame_number, line in enumerate(result.stdout.splitlines(), start=1):
-
-        value = line.strip().split(",")[0]
-
-        if value == "1":
-            keyframe_numbers.append(frame_number)
-
-    return keyframe_numbers
-
 temp_dir = tempfile.TemporaryDirectory(prefix="stegoscope_")
 p = Path(temp_dir.name)
 
@@ -190,15 +180,9 @@ count_kf = 0
 
 if args.embed or args.extract:
     try:
+        
         extract_frames(args.file, p)
-
-        kf_numbers = get_keyframe_numbers(args.file)
-
-        sorted_files = [
-            p / f"frame_{n:06d}.png"
-            for n in kf_numbers
-            if (p / f"frame_{n:06d}.png").exists()
-        ]
+        sorted_files = sorted(p.glob("frame_*.png"))
 
         count_kf = len(sorted_files)
 
@@ -221,10 +205,12 @@ if(args.extract):
     if args.verbose:
         print("Extraction of hidden data is selected")
         print("Processing...")
-    data=''
-    for i in range(0,count_kf):
-        path=os.path.join(p,sorted_files[i])
-        data+=imgExtract(path)
+
+    data=bytearray()
+    for frame_path in sorted_files:
+        frame_data = imgExtract(frame_path)
+        data.extend(frame_data)
+    data=bytes(data)
 
     output_path = None
     used_fallback = False
@@ -233,7 +219,7 @@ if(args.extract):
         output_path, used_fallback = prepare_output_path(args.output,".txt",
             f"{Path(args.file).stem}_extracted.txt")
 
-        with open(output_path, "w", encoding="utf-8") as file:
+        with open(output_path, "wb") as file:
             file.write(data)
 
         print(f"Extracted data successfully saved to: {output_path}")
@@ -257,7 +243,7 @@ elif(args.embed):
         data=input("Enter the data to embed into the video file: ")
     elif input_type==2:
         input_path=input("Enter the path of the input data file:")
-        with open(input_path, "r") as file:
+        with open(input_path, "r", encoding="utf-8") as file:
             data=file.read()
     else:
         print("Invalid choice is selected")
@@ -269,19 +255,29 @@ elif(args.embed):
         print("Error: At least two keyframes are requires for embedding.")
         sys.exit(1)
 
-    chunk_no = len(data) // (count_kf - 1)
+    data_bytes = data.encode("utf-8")
+    first_frame = np.asarray(Image.open(sorted_files[0]).convert("RGB"))
+    capacity = (first_frame.size - 32) // 8
 
-    data_chunks = []
+    if capacity <= 0:
+        raise ValueError("Video frames are too small for embedding.")
 
-    for i in range(count_kf - 1):
-        data_chunks.append(data[i * chunk_no:(i + 1) * chunk_no])
+    total_capacity = capacity * count_kf
 
-    data_chunks.append(data[(count_kf - 1) * chunk_no:])
+    if len(data_bytes) > total_capacity:
+        raise ValueError(
+            f"Insufficient video capacity. "
+            f"Maximum: {total_capacity} bytes, "
+            f"provided: {len(data_bytes)} bytes."
+        )
 
-    for i in range(count_kf):
-        path = sorted_files[i]
-        new_image = imgEmbed(path, data_chunks[i])
-        new_image.save(path)
+    for i, frame_path in enumerate(sorted_files):
+        start = i * capacity
+        end = start + capacity
+        data_chunk = data_bytes[start:end]
+        new_image = imgEmbed(frame_path, data_chunk)
+        new_image.save(frame_path, format="PNG")
+
 
     if args.verbose:
         print("Data embedded successfully into the video")
@@ -290,21 +286,42 @@ elif(args.embed):
     used_fallback = False
 
     try:
-        output_path, used_fallback = prepare_output_path(args.output,".mp4",
-            f"{Path(args.file).stem}_embedded.mp4")
+        output_path, used_fallback = prepare_output_path(args.output,".mkv",
+            f"{Path(args.file).stem}_embedded.mkv")
 
         if args.verbose:
             print("Saving embedded video...")
 
+        
+        fps = get_video_fps(args.file)
+
         cmd = [
             "ffmpeg",
             "-y",
-            "-framerate", "30",
-            "-i", str(p / "frame_%06d.png"),
+
+            # Reconstructed PNG frames
+            "-framerate", fps,
             "-start_number", "1",
-            "-c:v", "libx264",
-            "-crf", "0",
-            "-pix_fmt", "yuv444p",
+            "-i", str(p / "frame_%06d.png"),
+
+            # Original video, used to retain its audio
+            "-i", str(args.file),
+
+            # Map reconstructed video and original audio
+            "-map", "0:v:0",
+            "-map", "1:a?",
+
+            # Lossless video encoding
+            "-c:v", "ffv1",
+            "-level", "3",
+            "-pix_fmt", "bgr0",
+
+            # Preserve original audio without re-encoding
+            "-c:a", "copy",
+
+            # Retain original metadata
+            "-map_metadata", "1",
+
             str(output_path)
         ]
 
