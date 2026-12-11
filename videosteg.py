@@ -77,6 +77,42 @@ def cleanup_failed_fallback(output_path, used_fallback):
         except OSError:
             pass
 
+def verify_embedded_output(output_path, expected_data):
+
+    expected_bytes = (
+        expected_data.encode("utf-8")
+        if isinstance(expected_data, str)
+        else expected_data
+    )
+
+    with tempfile.TemporaryDirectory(prefix="stegoscope_verify_") as temp_dir:
+
+        extracted_path = Path(temp_dir) / "verified.txt"
+
+        command = [sys.executable,str(Path(__file__).resolve()),
+            str(output_path),"--extract","--output",str(extracted_path)]
+
+        result = subprocess.run(command,capture_output=True,text=True)
+
+        if result.returncode != 0:
+            raise RuntimeError("Extraction failed during verification.\n"
+                + result.stderr)
+
+        if not extracted_path.exists():
+            raise RuntimeError(
+                "Verification failed: extracted data file was not created.")
+
+        extracted_data = extracted_path.read_bytes()
+
+        if extracted_data != expected_bytes:
+            raise ValueError(
+                "Verification failed: extracted data does not match "
+                "the original input data."
+            )
+
+        print("\n[VERIFICATION SUCCESSFUL]")
+        print("The extracted data matches the original input.")
+        print("The embedded payload was recovered successfully.")
 
 def get_video_fps(video_path):
     cmd = [
@@ -327,7 +363,18 @@ elif(args.embed):
 
         subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,check=True)
 
-        print(f"Embedded video successfully saved to: {output_path}")
+        print(f"Embedded video saved to: {output_path}")
+
+        try:
+            verify_embedded_output(output_path, data_bytes)
+
+        except (RuntimeError, ValueError, OSError) as e:
+            print(f"\n[VERIFICATION FAILED] {e}")
+            print("WARNING: The output video was saved, but its payload "
+                  "could not be verified.")
+            sys.exit(1)
+
+        print("\nVideo embedding and verification completed successfully.")
 
     except FileNotFoundError:
         print("ERROR: FFmpeg executable was not found.")
