@@ -173,16 +173,26 @@ if(args.extract):
         print("Processing...")
     bin_str=''
     k=0
-    while True:
+    eod_found=False
+    while k<len(samples):
         if samples[k]%2==0:
             bin_str+='0'
         else:
             bin_str+='1'
         k+=1
         if bin_str.endswith(EOF_marker):
+            eod_found=True
             break
+    
+    if not eod_found:
+        print("ERROR: No valid embedded data found in the audio file.")
+        sys.exit(1)
 
     bin_fin=bin_str[:-(len(EOF_marker))]
+
+    if len(bin_fin)%8!=0:
+        print("ERROR: Embedded data is corrupted or incomplete.")
+        sys.exit(1)
     i=0
     bin_list=[]
     while i<len(bin_fin):
@@ -241,8 +251,8 @@ elif(args.embed):
     bin_str+=EOF_marker
     
     if len(bin_str)>len(samples):
-        print("Audio file is too small to store this data")
-        if args.verbose:
+        print("ERROR: Input data is too large to embed int the given audio file.")
+        if args.verbose:    
             print("Aborting...")
         sys.exit(1)
     new_samples=np.copy(samples)
