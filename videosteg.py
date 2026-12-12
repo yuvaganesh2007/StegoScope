@@ -168,11 +168,7 @@ def imgEmbed(image, data):
     capacity = (flat.size - 32) // 8
 
     if len(data) > capacity:
-        raise ValueError(
-            f"Data exceeds frame capacity. "
-            f"Maximum: {capacity} bytes, "
-            f"provided: {len(data)} bytes."
-        )
+        raise ValueError("ERROR: Input data is too large to embed in the given video file.")
 
     # Store payload length in the first 32 bits
     header = np.frombuffer(
@@ -243,10 +239,20 @@ if(args.extract):
         print("Processing...")
 
     data=bytearray()
-    for frame_path in sorted_files:
-        frame_data = imgExtract(frame_path)
-        data.extend(frame_data)
+    try:
+        for frame_path in sorted_files:
+            frame_data = imgExtract(frame_path)
+            data.extend(frame_data)
+
+    except (ValueError, OSError) as e:
+        print("ERROR: No valid embedded data found in the video file.")
+        sys.exit(1)
+
     data=bytes(data)
+
+    if not data:
+        print("ERROR: No valid embedded data found in the video file.")
+        sys.exit(1)
 
     output_path = None
     used_fallback = False
@@ -301,11 +307,7 @@ elif(args.embed):
     total_capacity = capacity * count_kf
 
     if len(data_bytes) > total_capacity:
-        raise ValueError(
-            f"Insufficient video capacity. "
-            f"Maximum: {total_capacity} bytes, "
-            f"provided: {len(data_bytes)} bytes."
-        )
+        raise ValueError("ERROR: Input data is too large to embed in the given video file.")
 
     for i, frame_path in enumerate(sorted_files):
         start = i * capacity
