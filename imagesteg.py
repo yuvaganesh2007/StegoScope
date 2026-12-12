@@ -123,30 +123,37 @@ def verify_embedded_output(output_path, expected_data):
 if(args.extract):
     if args.verbose:
         print("Extraction of hidden data is selected")
-        print("Processing...")
+        print("Processing...\n")
     i=0
     j=0
     data=""
-    while True:
+    eod_found=False
+
+    while j<shape[0]:
         if i>=shape[1]-2:
             j+=1
             i=0
+            continue
+
         trash_arr=np.append(pixel_array[j,i],pixel_array[j,i+1], axis=0)
         pixarr=np.append(trash_arr, pixel_array[j,i+2], axis=0)
-        i+=3
-        bin_arr=['0','0','0','0','0','0','0','0']
-        for k in range(0,8):
-            if pixarr[k]%2==0:
-                bin_arr[k]='0'
-            else:
-                bin_arr[k]='1'
+        
+        bin_arr=['0']*8
+        for k in range(8):
+            bin_arr[k]=str(pixarr[k]%2)
+
         fin_bin_arr="".join(bin_arr)
         int_bin=int(fin_bin_arr, 2)
-        char=chr(int_bin)
-        data=data+char
+        data=data+chr(int_bin)
         if (pixarr[-1]%2==1):
+            eod_found=True
             break
-    
+        i+=3
+
+    if not eod_found:
+        print("ERROR: No valid embedded data found in the image.")
+        sys.exit(1)
+
     output_path = None
     used_fallback = False
 
@@ -191,8 +198,9 @@ elif(args.embed):
             print("Aborting...")
         sys.exit(1)
 
-    if((len(data)*8)>(shape[0]*shape[1]*shape[2])):
-        print("The data is too long to embed into the image given")
+    available_capacity=shape[0]*(shape[1]//3)
+    if((len(data)*8)>available_capacity):
+        print("ERROR: The input data is too long to embed into the given image")
         if args.verbose:
             print("Aborting...")
         sys.exit(1)
