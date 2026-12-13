@@ -1,0 +1,7 @@
+numpy>=1.24.0
+Pillow>=10.0.0
+
+# External Dependencies (Install Separately)
+# FFmpeg and FFprobe are required for audio and video processing.
+# They must be installed separately and added to the system PATH.
+# https://ffmpeg.org/download.html
