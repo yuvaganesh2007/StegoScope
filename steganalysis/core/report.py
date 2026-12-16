@@ -1,5 +1,6 @@
 
 from pathlib import Path
+import numpy as np
 
 from steganalysis.core.loader import load_plugins
 
@@ -57,11 +58,11 @@ def run_analysis(file_path, analysis_path, package, media_type):
             result = plugin.analyze(str(analysis_path))
 
             if not isinstance(result, dict) or not isinstance(
-                result.get("suspicious"), bool
+                result.get("suspicious"), (bool, mp.bool_)
             ):
                 raise ValueError("Invalid result returned by plugin")
 
-            if result["suspicious"]:
+            if bool(result["suspicious"]):
                 status = "Suspicious"
                 suspicious_count += 1
             else:
