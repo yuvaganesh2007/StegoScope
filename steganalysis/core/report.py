@@ -58,7 +58,7 @@ def run_analysis(file_path, analysis_path, package, media_type):
             result = plugin.analyze(str(analysis_path))
 
             if not isinstance(result, dict) or not isinstance(
-                result.get("suspicious"), (bool, mp.bool_)
+                result.get("suspicious"), (bool, np.bool_)
             ):
                 raise ValueError("Invalid result returned by plugin")
 
