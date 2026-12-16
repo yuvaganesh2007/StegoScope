@@ -306,17 +306,11 @@ elif(args.embed):
         sys.exit(1)
 
 elif(args.analyze):
-    print("Analysis selected")
-    plugins=[]
-    plugins=load_plugins(steganalysis.plugins.audio)
+    from steganalysis.core.report import run_analysis
 
-    for plugin in plugins:
-        print(f"\nRunning plugin: {plugin.name}")
-
-        try:
-            result = plugin.analyze(str(audiofile))
-            print(plugin.name, "->", result)
-
-        except Exception as e:
-            print(f"ERROR in plugin {plugin.name}: {type(e).__name__}: {e}")
-            raise
+    run_analysis(
+        file_path=args.file,
+        analysis_path=str(audiofile),
+        package=steganalysis.plugins.audio,
+        media_type="AUDIO"
+    )

@@ -399,10 +399,12 @@ elif(args.embed):
         sys.exit(1)
 
 elif(args.analyze):
-    print("Analysis selected")
-    plugins=[]
-    plugins=load_plugins(steganalysis.plugins.video)
-    for plugin in plugins:
-        result=plugin.analyze(args.file)
-        print(plugin.name, "->", result)
+    from steganalysis.core.report import run_analysis
+
+    run_analysis(
+        file_path=args.file,
+        analysis_path=args.file,
+        package=steganalysis.plugins.video,
+        media_type="VIDEO"
+    )
 
