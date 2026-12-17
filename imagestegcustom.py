@@ -279,7 +279,7 @@ elif(args.embed):
         sys.exit(1)
 
 elif(args.analyze):
-   from steganalysis.core.report import run_analysis
+    from steganalysis.core.report import run_analysis
 
     run_analysis(
         file_path=args.file,
