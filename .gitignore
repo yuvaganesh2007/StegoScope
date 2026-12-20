@@ -3,5 +3,7 @@
 /__pycache__/
 *.png
 venv/
+./venv
+outputs/
 .pytest_cache/
 tests/__pycache__/
